@@ -2,11 +2,13 @@
 // and a reply to anything typed (forwarded to the owner).
 // The messages are in src/lib/botTexts.ts; the storefront screens are in src/lib/botStore.ts.
 import { NextResponse } from 'next/server';
-import { BOT_TOKEN, checkSubscription, recordLead, sendMessage, subscribeKeyboard, tg } from '@/lib/bot';
+import { BOT_TOKEN, checkSubscription, isOwner, recordLead, sendMessage, subscribeKeyboard, tg } from '@/lib/bot';
 import { deliverGuide, handleStoreCallback, handleTypedMessage, sendStoreHome, toLead } from '@/lib/botStore';
+import { promoSend, promoTest } from '@/lib/botPromo';
 import { NOT_SUBSCRIBED, STOPPED, WELCOME } from '@/lib/botTexts';
 
 export const dynamic = 'force-dynamic';
+export const maxDuration = 60; // the owner's /promo_send runs a ~20 s batch
 
 export async function POST(req: Request) {
     // Проверяем, задан ли токен
@@ -33,6 +35,11 @@ export async function POST(req: Request) {
                     await sendMessage(chatId, WELCOME, subscribeKeyboard);
                 }
                 await recordLead(toLead(body.message.from, chatId), 'start');
+            } else if ((command === '/promo_test' || command === '/promo_send') && isOwner(chatId)) {
+                // Owner-only: the December promo broadcast (src/lib/botPromo.ts). For anyone else these fall through
+                // to the ordinary reply below.
+                const report = await (command === '/promo_test' ? promoTest(chatId) : promoSend()).catch((e) => `Ошибка: ${e}`);
+                await sendMessage(chatId, report);
             } else if (command === '/menu') {
                 await sendStoreHome(chatId);
             } else if (command === '/stop') {
