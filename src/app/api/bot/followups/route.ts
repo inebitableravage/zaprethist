@@ -3,8 +3,9 @@
 // follow-ups in botTexts.ts to those who got the guide. The "Рассылка" column holds the last message sent, so
 // nobody gets the same one twice and running the job again is harmless.
 import { NextResponse } from 'next/server';
-import { BOT_TOKEN, COL, MARK, STATUS, openSheet, sendMessage, subscribeKeyboard, type InlineKeyboard } from '@/lib/bot';
-import { FOLLOW_UPS, REMINDER } from '@/lib/botTexts';
+import { BOT_TOKEN, COL, MARK, STATUS, openSheet, sendDocument, sendMessage, type InlineKeyboard } from '@/lib/bot';
+import { GUIDE_MENU_KEYBOARD } from '@/lib/botStore';
+import { FOLLOW_UPS, GUIDE_FILE_URL, REMINDER } from '@/lib/botTexts';
 
 export const dynamic = 'force-dynamic';
 export const maxDuration = 60;
@@ -16,7 +17,7 @@ const FIRST_STEP_UNTIL_H = 14 * 24; // don't open a sequence with someone who go
 const BATCH = 10;                   // messages sent at once; the sheet is saved after every batch
 const TIME_BUDGET_MS = 40_000;      // whatever doesn't fit goes out on the next run
 
-type Due = { row: number; chatId: string; mark: string; text: string; keyboard?: InlineKeyboard };
+type Due = { row: number; chatId: string; mark: string; text: string; keyboard?: InlineKeyboard; softUnlock?: boolean };
 
 export async function GET(req: Request) {
     const secret = process.env.CRON_SECRET;
@@ -53,8 +54,9 @@ export async function GET(req: Request) {
             const status = read(r, COL.status);
 
             if (status === STATUS.started) {
+                // Soft Gate: after 18h, unlock and send the PDF anyway so unsubscribed leads enter the sales sequence.
                 if (!mark && hours >= REMINDER_AFTER_H && hours < REMINDER_UNTIL_H) {
-                    due.push({ row: r, chatId, mark: MARK.reminder, text: REMINDER, keyboard: subscribeKeyboard });
+                    due.push({ row: r, chatId, mark: MARK.reminder, text: REMINDER, keyboard: GUIDE_MENU_KEYBOARD, softUnlock: true });
                 }
             } else if (status === STATUS.gotGuide) {
                 const done = FOLLOW_UPS.findIndex((f) => f.key === mark); // -1: none sent yet
@@ -73,16 +75,33 @@ export async function GET(req: Request) {
 
         const sent: Record<string, number> = {};
         let blocked = 0, failed = 0, left = 0;
+        const deliverDue = async (d: Due) => {
+            if (!d.softUnlock) return sendMessage(d.chatId, d.text, d.keyboard);
+            const docRes = await sendDocument(d.chatId, GUIDE_FILE_URL, d.text, d.keyboard);
+            if (docRes.ok) return docRes;
+            return sendMessage(d.chatId, d.text, {
+                inline_keyboard: [
+                    [{ text: 'Скачать гайд', url: GUIDE_FILE_URL }],
+                    ...(d.keyboard?.inline_keyboard ?? []),
+                ],
+            });
+        };
         for (let i = 0; i < due.length; i += BATCH) {
             if (Date.now() - started > TIME_BUDGET_MS) { left = due.length - i; break; }
             const batch = due.slice(i, i + BATCH);
             const results = await Promise.all(
-                batch.map((d) => sendMessage(d.chatId, d.text, d.keyboard).catch(() => ({ ok: false, error_code: 0, description: '' }))),
+                batch.map((d) => deliverDue(d).catch(() => ({ ok: false, error_code: 0, description: '' }))),
             );
             results.forEach((res, k) => {
                 const d = batch[k];
                 if (res.ok) {
-                    sheet.getCell(d.row, col[COL.mailing]).value = d.mark;
+                    if (d.softUnlock) {
+                        sheet.getCell(d.row, col[COL.status]).value = STATUS.gotGuide;
+                        sheet.getCell(d.row, col[COL.stamp]).value = new Date(started).toISOString();
+                        sheet.getCell(d.row, col[COL.mailing]).value = '';
+                    } else {
+                        sheet.getCell(d.row, col[COL.mailing]).value = d.mark;
+                    }
                     sent[d.mark] = (sent[d.mark] || 0) + 1;
                 } else if (res.error_code === 403 || (res.error_code === 400 && /chat not found/i.test(res.description || ''))) {
                     // The person blocked the bot or deleted the account: never try again.

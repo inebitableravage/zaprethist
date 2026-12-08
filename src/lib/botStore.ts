@@ -19,17 +19,17 @@ import {
     DRAFT_QUESTION,
     GUIDE_FILE_URL,
     GUIDE_SENT,
-    STORE_COST_TEXT,
     STORE_FAQ,
     STORE_MAIN_TEXT,
     STORE_MODULES,
-    STORE_PRICING_INTRO,
     STORE_PROGRAM_INTRO,
     STORE_RESULTS_TEXT,
-    STORE_TIERS,
     TYPED_REPLY,
     WELCOME,
     contactUrl,
+    price,
+    pricingIntro,
+    storeTiers,
     type TierKey,
 } from './botTexts';
 
@@ -73,12 +73,9 @@ function mainScreen(): Screen {
                 [{ text: '💰 Тарифы и доступ', callback_data: 'store:pricing' }],
                 [
                     { text: '📊 Цифры канала', callback_data: 'store:results' },
-                    { text: '💸 Цена сервисов', callback_data: 'store:cost' },
-                ],
-                [
                     { text: '❓ Частые вопросы', callback_data: 'store:faq' },
-                    { text: '📄 Бесплатный гайд', callback_data: 'store:guide' },
                 ],
+                [{ text: '📄 Бесплатный гайд', callback_data: 'store:guide' }],
                 [{ text: '💬 Написать автору', url: contactUrl(DRAFT_QUESTION) }],
             ],
         },
@@ -166,27 +163,13 @@ function resultsScreen(): Screen {
     };
 }
 
-function costScreen(): Screen {
-    return {
-        text: STORE_COST_TEXT,
-        keyboard: {
-            inline_keyboard: [
-                [{ text: '⚡ Дешёвый старт · 990 ₽', callback_data: 'store:tier:start' }],
-                [{ text: '📘 Курс Базовый · 3 990 ₽', callback_data: 'store:tier:basic' }],
-                [{ text: '← Меню', callback_data: 'store:main' }],
-            ],
-        },
-    };
-}
-
 function pricingScreen(): Screen {
     return {
-        text: STORE_PRICING_INTRO,
+        text: pricingIntro(),
         keyboard: {
             inline_keyboard: [
-                [{ text: '⚡ Дешёвый старт · 990 ₽', callback_data: 'store:tier:start' }],
-                [{ text: '📘 Базовый · 3 990 ₽', callback_data: 'store:tier:basic' }],
-                [{ text: '🎯 Личный · 6 990 ₽', callback_data: 'store:tier:personal' }],
+                [{ text: `📘 Базовый · ${price('basic')}`, callback_data: 'store:tier:basic' }],
+                [{ text: `🎯 Личный · ${price('personal')}`, callback_data: 'store:tier:personal' }],
                 [{ text: '← Меню', callback_data: 'store:main' }],
             ],
         },
@@ -194,13 +177,11 @@ function pricingScreen(): Screen {
 }
 
 function tierScreen(key: TierKey): Screen {
-    const tier = STORE_TIERS[key];
-    const actionRows: InlineKeyboard['inline_keyboard'] = tier.payUrl
-        ? [
-              [{ text: `💳 Оплатить · ${tier.price}`, url: tier.payUrl }],
-              [{ text: '💬 Вопрос или оплата в USDT', url: contactUrl(tier.draft) }],
-          ]
-        : [[{ text: `💬 Получить доступ или задать вопрос · ${tier.price}`, url: contactUrl(tier.draft) }]];
+    const tier = storeTiers()[key];
+    const actionRows: InlineKeyboard['inline_keyboard'] = [
+        [{ text: `💳 Оплатить · ${tier.price}`, url: tier.payUrl }],
+        [{ text: '💬 Задать вопрос', url: contactUrl(tier.draft) }],
+    ];
 
     return {
         text: tier.text,
@@ -291,8 +272,9 @@ export async function handleStoreCallback(
         await renderScreen(chatId, messageId, resultsScreen(), false);
         return;
     }
+    // old messages still carry the retired «Цена сервисов» button: it now opens the tariffs
     if (data === 'store:cost') {
-        await renderScreen(chatId, messageId, costScreen(), false);
+        await renderScreen(chatId, messageId, pricingScreen(), false);
         return;
     }
     // The screen goes out first so the menu stays quick; the sheet and the alert to the owner come after.
@@ -304,9 +286,10 @@ export async function handleStoreCallback(
     if (data.startsWith('store:tier:') || data.startsWith('store:tier_new:')) {
         const forceNew = data.startsWith('store:tier_new:');
         const rawKey = data.slice(forceNew ? 'store:tier_new:'.length : 'store:tier:'.length);
-        const key: TierKey = rawKey === 'start' || rawKey === 'basic' || rawKey === 'personal' ? rawKey : 'basic';
+        // 'start' (the retired Дешёвый старт) in old messages falls back to Базовый
+        const key: TierKey = rawKey === 'personal' ? 'personal' : 'basic';
         await renderScreen(chatId, messageId, tierScreen(key), forceNew);
-        const tier = STORE_TIERS[key];
+        const tier = storeTiers()[key];
         await noteInterest(from, chatId, tier.name, `смотрит тариф «${tier.name}» · ${tier.price}`);
         return;
     }
